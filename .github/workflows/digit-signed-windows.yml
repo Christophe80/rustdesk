@@ -154,14 +154,31 @@ jobs:
         with:
           version: ${{ env.LLVM_VERSION }}
 
-      - name: Install flutter
-        id: flutter
-        uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225  # v2.12.0; https://github.com/subosito/flutter-action/issues/277
-        with:
-          channel: "stable"
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          architecture: x64
-
+      - name: Install Flutter SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:FLUTTER_VERSION
+          $archive = "flutter_windows_$version-stable.zip"
+          $zip = Join-Path $env:RUNNER_TEMP $archive
+          $root = Join-Path $env:RUNNER_TEMP "flutter"
+          $url = "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/$archive"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          $expected = "b8a7485acd3c6fb23a76b7ac09f89e8d93d62fbff7147c6f5f8c5686d949eeac"
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) {
+            throw "Flutter SDK SHA-256 mismatch"
+          }
+          Expand-Archive -Path $zip -DestinationPath $env:RUNNER_TEMP -Force
+          if (-not (Test-Path "$root\bin\flutter.bat")) {
+            throw "Flutter installation failed"
+          }
+          "FLUTTER_ROOT=$root" >> $env:GITHUB_ENV
+          "PUB_CACHE=$root\.pub-cache" >> $env:GITHUB_ENV
+          "$root\bin" >> $env:GITHUB_PATH
+          & "$root\bin\flutter.bat" --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Remove-Item $zip
+          
       # https://github.com/flutter/flutter/issues/155685
       # x64 only: arm64 uses the stock native arm64 Windows engine, and the rustdesk/engine
       # windows-x64-release.zip is built for the 3.24-era x64 engine (matches FLUTTER_VERSION).
@@ -173,18 +190,13 @@ jobs:
           # The `main` release is re-uploaded in place: a new engine needs its hash here.
           if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') { throw 'windows-x64-release.zip: SHA-256 mismatch' }
           Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
-          mv -Force windows-x64-release/*  C:/hostedtoolcache/windows/flutter/stable-${{ env.FLUTTER_VERSION }}-x64/bin/cache/artifacts/engine/windows-x64-release/
-
+          Move-Item -Force windows-x64-release/* "$env:FLUTTER_ROOT/bin/cache/artifacts/engine/windows-x64-release/"
       - name: Patch flutter
-        # x64 stays on Flutter 3.24.5, which needs the dropdown filter patch.
-        # arm64 is on Flutter 3.44 (patched separately below) and does not use this patch.
-        shell: bash
+        shell: pwsh
         run: |
-          cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff $(dirname $(dirname $(which flutter)))
-          cd $(dirname $(dirname $(which flutter)))
-          if [[ "3.24.5" == ${{env.FLUTTER_VERSION}} ]]; then
-            git apply flutter_3.24.4_dropdown_menu_enableFilter.diff
-          fi
+          $patch = Join-Path $env:GITHUB_WORKSPACE ".github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          git -C "$env:FLUTTER_ROOT" apply "$patch"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Get Flutter packages (lockfile enforced)
         # `flutter pub get`, not `flutter packages pub get`: that one only forwards to `dart pub`.
